@@ -1,0 +1,79 @@
+<!doctype html><html lang="my"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Y&S Mascot Story</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,sans-serif;background:#f5f6fa;color:#17203a}
+header{background:#fff;padding:14px 16px;display:flex;gap:10px;align-items:center;box-shadow:0 1px 6px #0001;position:sticky;top:0}
+.logo{background:#17203a;color:#fff;font-weight:800;border-radius:10px;padding:8px 10px}
+main{max-width:640px;margin:auto;padding:14px}.card{background:#fff;border-radius:16px;padding:16px;margin:12px 0;box-shadow:0 1px 5px #0001}
+h1{font-size:20px;margin:0}h2{font-size:16px;margin:0 0 10px}label{font-size:13px;color:#5b657d;display:block;margin:10px 0 5px}
+textarea,input,select{width:100%;padding:12px;border:1px solid #d7dce8;border-radius:11px;font-size:16px;background:#fff}
+textarea{min-height:86px}button{width:100%;padding:14px;border:0;border-radius:12px;background:#4f46e5;color:#fff;font-size:16px;font-weight:700;margin-top:10px}
+button.alt{background:#eef0ff;color:#3730a3}button:disabled{opacity:.5}.row{display:flex;gap:8px}.row>*{flex:1}
+.scene{border:1px solid #e3e7f2;border-radius:12px;padding:10px;margin:10px 0}.scene textarea{min-height:54px}
+.bar{height:12px;background:#e8ebf5;border-radius:99px;overflow:hidden}.bar i{display:block;height:100%;width:0;background:#4f46e5;transition:.4s}
+video{width:100%;border-radius:14px;background:#000}.note{font-size:13px;color:#667;line-height:1.6}.big{font-size:34px;font-weight:800;text-align:center}
+footer{text-align:center;color:#889;padding:18px;font-size:12px}a.dl{display:block;text-align:center;background:#16a34a;color:#fff;padding:14px;border-radius:12px;text-decoration:none;font-weight:700;margin-top:10px}
+</style></head><body>
+<header><div class="logo">YS</div><h1>Mascot Story</h1></header>
+<main>
+<div class="card"><h2>၁။ ဇာတ်လမ်း အကြောင်းအရာ</h2>
+<label>အကြောင်းအရာ (သို့) ဇာတ်လမ်းအပြည့် ထည့်ပါ</label>
+<textarea id="topic" placeholder="ဥပမာ — ရေခဲသေတ္တာထဲက ပင်ဂွင်း"></textarea>
+<div class="row"><button id="gen">ဇာတ်လမ်း ထုတ်မယ်</button>
+<button class="alt" id="sample">နမူနာ စမ်းမယ်</button></div>
+<button class="alt" id="copyGemini">Gemini Prompt Copy (ပိုကောင်းတဲ့ ဇာတ်လမ်း)</button>
+<label>Gemini JSON ပြန်ထည့်ရန် (ရွေးချယ်နိုင်)</label>
+<textarea id="json" placeholder='{"title":"...","scenes":[...]}'></textarea>
+<button class="alt" id="importJson">JSON ထည့်မယ်</button></div>
+
+<div class="card"><h2>၂။ အခန်းများ ပြင်နိုင်သည်</h2>
+<label>ခေါင်းစဉ်</label><input id="title">
+<label>အသံ</label><select id="voice">
+<option value="thiha">သီဟ (Thiha) အမျိုးသား</option>
+<option value="nilar">နီလာ (Nilar) အမျိုးသမီး</option>
+<option value="english">English (နိုင်ငံခြား view)</option></select>
+<label>နောက်ခံပုံ</label><select id="bgmode">
+<option value="fast">မြန်မြန် (ကာတွန်းနောက်ခံ၊ စောင့်စရာမလို)</option>
+<option value="ai">AI ပုံ (ပိုလှ၊ အခန်းတိုင်း ~၁ မိနစ် စောင့်ရနိုင်)</option></select>
+<div id="scenes"></div>
+<p class="note">AI ပုံက အခမဲ့မို့ အခန်းတိုင်း စောင့်ရနိုင်တယ်။ AI မရရင် ကာတွန်းနောက်ခံ အလိုအလျောက် သုံးမယ် — Video မပျက်ပါ။</p>
+<button id="render">🎬 Video ထုတ်မယ် (9:16)</button></div>
+
+<div class="card" id="progCard" style="display:none"><h2>၃။ ထုတ်နေဆဲ</h2>
+<div class="big" id="pct">0%</div><div class="bar"><i id="bar"></i></div>
+<p id="step" class="note"></p><div id="result"></div></div>
+</main><footer>Y&S Mascot Story · v2026-12-30-0100 · Recap Tool နဲ့ သီးသန့်</footer>
+<script>
+let scenes=[],geminiPrompt='';
+const $=id=>document.getElementById(id);
+function draw(){ $('scenes').innerHTML=scenes.map((s,i)=>`
+<div class="scene"><b>အခန်း ${i+1}</b>
+<label>အသံစာသား</label><textarea data-i="${i}" data-k="narration">${s.narration||''}</textarea>
+<label>နောက်ခံပုံ (English)</label><textarea data-i="${i}" data-k="bg">${s.bg||''}</textarea>
+<label>ကာတွန်းလူလေး အမူအရာ</label><select data-i="${i}" data-k="pose">
+${['surprised','happy','walking','pointing','sleepy'].map(p=>`<option ${s.pose===p?'selected':''}>${p}</option>`).join('')}
+</select></div>`).join('');
+document.querySelectorAll('[data-i]').forEach(el=>el.oninput=()=>scenes[el.dataset.i][el.dataset.k]=el.value);}
+async function story(sample){const r=await fetch('/api/story',{method:'POST',headers:{'Content-Type':'application/json'},
+body:JSON.stringify({topic:$('topic').value,sample:!!sample})});const d=await r.json();
+$('title').value=d.title;scenes=d.scenes;geminiPrompt=d.gemini_prompt;draw();}
+$('gen').onclick=()=>story(false);$('sample').onclick=()=>story(true);
+$('copyGemini').onclick=async()=>{if(!geminiPrompt)await story(false);
+await navigator.clipboard.writeText(geminiPrompt);$('copyGemini').textContent='✅ Copy ပြီးပြီ — Gemini မှာ Paste လုပ်ပါ';};
+$('importJson').onclick=()=>{try{const d=JSON.parse($('json').value.replace(/```json|```/g,''));
+$('title').value=d.title||'';scenes=d.scenes||[];draw();}catch(e){alert('JSON မှားနေပါတယ်');}};
+$('render').onclick=async()=>{if(!scenes.length){alert('အရင် ဇာတ်လမ်း ထုတ်ပါ');return;}
+$('render').disabled=true;$('progCard').style.display='block';$('result').innerHTML='';
+const r=await fetch('/api/render',{method:'POST',headers:{'Content-Type':'application/json'},
+body:JSON.stringify({title:$('title').value,voice:$('voice').value,bg_mode:$('bgmode').value,scenes})});
+const {job_id}=await r.json();
+const timer=setInterval(async()=>{const j=await(await fetch('/api/jobs/'+job_id)).json();
+$('pct').textContent=(j.percent||0)+'%';$('bar').style.width=(j.percent||0)+'%';$('step').textContent=j.step||'';
+if(j.status==='done'){clearInterval(timer);$('render').disabled=false;
+$('result').innerHTML=`<video controls playsinline src="${j.download}"></video>
+<a class="dl" href="${j.download}" download>⬇ Video သိမ်းမယ် (${j.duration}s)</a>`;}
+if(j.status==='error'){clearInterval(timer);$('render').disabled=false;
+$('step').textContent='❌ '+(j.error||'မအောင်မြင်ပါ');}},1500);};
+story(true);
+</script></body></html>
