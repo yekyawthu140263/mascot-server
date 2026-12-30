@@ -32,7 +32,7 @@ footer{text-align:center;color:#889;padding:18px;font-size:12px}a.dl{display:blo
 <label>အသံ</label><select id="voice">
 <option value="thiha">သီဟ (Thiha) အမျိုးသား</option>
 <option value="nilar">နီလာ (Nilar) အမျိုးသမီး</option>
-<option value="english">English (နိုင်ငံခြား view)</option></select>
+<option value="english">English အမျိုးသမီး (နိုင်ငံခြား view)</option><option value="english_m">English အမျိုးသား Christopher</option></select>
 <label>နောက်ခံပုံ</label><select id="bgmode">
 <option value="fast">မြန်မြန် (ကာတွန်းနောက်ခံ၊ စောင့်စရာမလို)</option>
 <option value="ai">AI ပုံ (ပိုလှ၊ အခန်းတိုင်း ~၁ မိနစ် စောင့်ရနိုင်)</option></select>
@@ -43,7 +43,7 @@ footer{text-align:center;color:#889;padding:18px;font-size:12px}a.dl{display:blo
 <div class="card" id="progCard" style="display:none"><h2>၃။ ထုတ်နေဆဲ</h2>
 <div class="big" id="pct">0%</div><div class="bar"><i id="bar"></i></div>
 <p id="step" class="note"></p><div id="result"></div></div>
-</main><footer>Y&S Mascot Story · v2026-12-30-0100 · Recap Tool နဲ့ သီးသန့်</footer>
+</main><footer>Y&S Mascot Story · v2026-12-30-0300 · Recap Tool နဲ့ သီးသန့်</footer>
 <script>
 let scenes=[],geminiPrompt='';
 const $=id=>document.getElementById(id);
@@ -52,7 +52,7 @@ function draw(){ $('scenes').innerHTML=scenes.map((s,i)=>`
 <label>အသံစာသား</label><textarea data-i="${i}" data-k="narration">${s.narration||''}</textarea>
 <label>နောက်ခံပုံ (English)</label><textarea data-i="${i}" data-k="bg">${s.bg||''}</textarea>
 <label>ကာတွန်းလူလေး အမူအရာ</label><select data-i="${i}" data-k="pose">
-${['surprised','happy','walking','pointing','sleepy'].map(p=>`<option ${s.pose===p?'selected':''}>${p}</option>`).join('')}
+${['surprised','happy','walking','pointing','sleepy','angry','sad','thinking'].map(p=>`<option ${s.pose===p?'selected':''}>${p}</option>`).join('')}
 </select></div>`).join('');
 document.querySelectorAll('[data-i]').forEach(el=>el.oninput=()=>scenes[el.dataset.i][el.dataset.k]=el.value);}
 async function story(sample){const r=await fetch('/api/story',{method:'POST',headers:{'Content-Type':'application/json'},
