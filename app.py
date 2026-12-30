@@ -4,20 +4,34 @@ Topic/story -> scenes -> AI background (free Pollinations, drawn fallback)
 -> mascot overlay -> Thiha/Nilar voice -> yellow Burmese captions -> 9:16 MP4.
 Free only, phone-first UI, no API key required. Gemini manual prompt optional.
 """
-import asyncio, hashlib, json, math, os, re, subprocess, threading, time, urllib.parse, urllib.request, uuid
+import asyncio, hashlib, json, math, os, re, shutil, subprocess, threading, time, urllib.parse, urllib.request, uuid
+import mascot_anim
 from pathlib import Path
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 
-VERSION = "v2026-12-30-0100"
+VERSION = "v2026-12-30-0300"
 ROOT = Path(__file__).parent
 JOBS = ROOT / "jobs"; JOBS.mkdir(exist_ok=True)
 W, H, FPS = 540, 960, 30
 VOICES = {"thiha": "my-MM-ThihaNeural", "nilar": "my-MM-NilarNeural",
-          "english": "en-US-AriaNeural"}
+          "english": "en-US-AriaNeural", "english_m": "en-US-ChristopherNeural"}
 app = FastAPI(title="Y&S Mascot Story")
 jobs = {}
 lock = threading.Lock()
+_render_queue = threading.Semaphore(1)  # queue=1: free 512MB server, one render at a time
+JOB_TTL = 24 * 3600
+
+def cleanup_old_jobs(keep=None):
+    """Delete job dirs + records older than 24h (disk is ephemeral/small)."""
+    now = time.time()
+    try:
+        for d in JOBS.iterdir():
+            if d.is_dir() and d.name != keep and now - d.stat().st_mtime > JOB_TTL:
+                shutil.rmtree(d, ignore_errors=True)
+                with lock: jobs.pop(d.name, None)
+    except Exception:
+        pass
 _last_ai = [0.0]
 
 SAMPLE = {
@@ -67,7 +81,7 @@ Return STRICT JSON only, no markdown:
 Rules: 8-10 scenes, hook in scene 1 (surprising/question), clear ending/payoff in last scene, each narration 8-20 Burmese words, connectors ဒါပေမဲ့/ဒါကြောင့် where natural, role labels not names."""
 
 # ---------- mascot drawing (consistent character, poses) ----------
-def draw_mascot(path: Path, pose: str):
+def draw_mascot(path: Path, pose: str, variant: int = 0):
     from PIL import Image, ImageDraw
     S = 480
     im = Image.new("RGBA", (S, S), (0,0,0,0)); d = ImageDraw.Draw(im)
@@ -79,7 +93,7 @@ def draw_mascot(path: Path, pose: str):
         d.line([(215,360),(205,455)], fill=(20,20,20,255), width=16)
         d.line([(265,360),(280,455)], fill=(20,20,20,255), width=16)
     # body orange hoodie
-    d.rounded_rectangle([165,235,315,375], 45, fill=(245,130,30,255), outline=(20,20,20,255), width=8)
+    d.rounded_rectangle([175,250,305,375], 40, fill=[(245,130,30,255),(45,70,160,255),(150,60,160,255)][variant%3], outline=(20,20,20,255), width=8)
     # arms
     if pose == "surprised":
         d.line([(175,270),(120,200)], fill=(20,20,20,255), width=15)
@@ -94,10 +108,11 @@ def draw_mascot(path: Path, pose: str):
         d.line([(175,285),(130,350)], fill=(20,20,20,255), width=15)
         d.line([(305,285),(350,350)], fill=(20,20,20,255), width=15)
     # head
-    d.ellipse([140,55,340,255], fill=(255,255,255,255), outline=(20,20,20,255), width=9)
-    # green cap
-    d.pieslice([140,40,340,190], 180, 360, fill=(30,170,80,255), outline=(20,20,20,255), width=7)
-    d.rounded_rectangle([285,105,385,135], 14, fill=(30,170,80,255), outline=(20,20,20,255), width=7)
+    d.ellipse([115,25,365,275], fill=(255,252,245,255), outline=(20,20,20,255), width=10)
+    # spiky hair (ball-head look)
+    hair=[(35,35,45,255),(235,120,150,255),(210,210,220,255)][variant%3]
+    for hx in range(140,345,34):
+        d.polygon([(hx,72),(hx+18,8),(hx+38,72)], fill=hair, outline=(20,20,20,255))
     # eyes / mouth by pose
     if pose == "sleepy":
         d.arc([185,140,225,170], 0, 180, fill=(20,20,20,255), width=7)
@@ -108,6 +123,16 @@ def draw_mascot(path: Path, pose: str):
             d.ellipse([x-17,132,x+17,172], fill=(255,255,255,255), outline=(20,20,20,255), width=6)
             d.ellipse([x-6,145,x+6,162], fill=(20,20,20,255))
         d.ellipse([225,195,258,232], fill=(120,40,40,255), outline=(20,20,20,255), width=6)
+    elif pose in ("angry","sad","thinking"):
+        for x in (205,275):
+            d.ellipse([x-10,142,x+10,168], fill=(20,20,20,255))
+        if pose=="angry":
+            d.line([(175,125),(228,145)],fill=(20,20,20,255),width=9); d.line([(305,125),(252,145)],fill=(20,20,20,255),width=9)
+            d.arc([205,205,275,255],180,340,fill=(20,20,20,255),width=8)
+        elif pose=="sad":
+            d.arc([205,205,275,255],180,340,fill=(20,20,20,255),width=8)
+        else:
+            d.line([(220,215),(265,215)],fill=(20,20,20,255),width=8)
     else:
         for x in (205,275):
             d.ellipse([x-9,142,x+9,166], fill=(20,20,20,255))
@@ -175,6 +200,21 @@ def drawn_bg(path: Path, prompt: str, idx: int):
         d.polygon([(248,415),(317,415),(282,470)],fill=(240,70,100))
     im.save(path, quality=90)
 
+def drawn_fg(path: Path, prompt: str, idx: int):
+    """Transparent foreground silhouettes for parallax depth (code-built 3D feel)."""
+    from PIL import Image, ImageDraw
+    im=Image.new("RGBA",(W,H),(0,0,0,0)); d=ImageDraw.Draw(im)
+    d.ellipse([-220,800,180,1080],fill=(15,60,45,215))
+    d.ellipse([400,820,760,1100],fill=(20,70,50,215))
+    if any(k in prompt.lower() for k in ("forest","island","sea","beach","tree","park","village")):
+        for x in (8,492):
+            d.rectangle([x,700,x+20,900],fill=(70,45,30,220))
+            d.polygon([(x-60,740),(x+85,740),(x+10,580)],fill=(18,110,60,210))
+    # soft vignette
+    for i in range(26):
+        d.rectangle([i,i,W-i,H-i],outline=(0,0,0,7))
+    im.save(path)
+
 def fetch_bg(path: Path, prompt: str, idx: int, mode: str = "fast") -> str:
     if mode != "ai":
         drawn_bg(path, prompt, idx); return "drawn"
@@ -211,7 +251,7 @@ def tts(text: str, voice_key: str, out: Path):
     except Exception:
         pass
     from gtts import gTTS
-    lang = "en" if voice_key == "english" else "my"
+    lang = "en" if voice_key.startswith("english") else "my"
     gTTS(text=text, lang=lang).save(str(out))
     return "gtts"
 
@@ -228,6 +268,10 @@ def ts(sec):
 
 def render_job(jid, payload):
     job = jobs[jid]; d = JOBS/jid; d.mkdir(parents=True, exist_ok=True)
+    cleanup_old_jobs(keep=jid)
+    if not _render_queue.acquire(blocking=False):
+        job.update(status="queued", step="အလှည့်စောင့်နေဆဲ… (တစ်ပုဒ်ချင်း ထုတ်တယ်)")
+        _render_queue.acquire()
     try:
         scenes = payload["scenes"][:12]; voice = payload.get("voice","thiha")
         title = payload.get("title","")
@@ -236,32 +280,44 @@ def render_job(jid, payload):
             job.update(status="running", percent=int(i/max(1,len(scenes))*85),
                        step=f"အခန်း {i+1}/{len(scenes)} လုပ်နေဆဲ…")
             bg = d/f"bg{i}.jpg"; sources.append(fetch_bg(bg, sc.get("bg","cute cartoon scene"), i, payload.get("bg_mode","fast")))
-            mascot = d/f"mascot{i}.png"; draw_mascot(mascot, sc.get("pose","happy"))
+            fg = d/f"fg{i}.png"; drawn_fg(fg, sc.get("bg",""), i)
             audio = d/f"voice{i}.mp3"; tts(sc["narration"], voice, audio)
             dur = max(2.6, probe_dur(audio) + 0.45)
             captions.append((tcur, tcur+dur, sc["narration"])); tcur += dur
+            # animated characters: spring head + blink + squash; main mouth
+            # follows narration volume, mate idles (mouth closed)
+            env = mascot_anim.volume_envelope(audio, dur)
+            main_dir, mate_dir = d/f"main{i}", d/f"mate{i}"
+            mascot_anim.write_frames(main_dir, sc.get("pose","happy"), 0, dur, envelope=env, phase=0.0)
+            mascot_anim.write_frames(mate_dir, sc.get("pose2","happy"), 1, dur, envelope=None, phase=1.3)
             piece = d/f"piece{i}.mp4"; frames = int(dur*FPS)
-            # zoompan bg + bobbing mascot overlay + audio padded to dur
-            vf = (f"[0:v]scale=648:1152,zoompan=z='min(1+0.0012*on,1.12)':d={frames}:"
-                  f"x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s={W}x{H}:fps={FPS}[bg];"
-                  f"[1:v]scale=300:300[mc];"
-                  f"[bg][mc]overlay=x=(W-w)/2:y=H-h-190+18*sin(2*PI*t/1.1)[v]")
-            cmd = ["ffmpeg","-y","-loop","1","-i",str(bg),"-loop","1","-i",str(mascot),
-                   "-i",str(audio),"-filter_complex",vf,"-map","[v]","-map","2:a",
+            cam = i % 3
+            pan = ["x='(iw/2-(iw/zoom/2))+18*sin(on/40)'","x='(iw/2-(iw/zoom/2))-24+48*on/"+str(max(frames,1))+"'","x='iw/2-(iw/zoom/2)'"][cam]
+            vf = (f"[0:v]scale=702:1248,zoompan=z='min(1.04+0.0018*on,1.22)':d={frames}:"
+                  f"{pan}:y='ih/2-(ih/zoom/2)':s={W}x{H}:fps={FPS}[bg];"
+                  f"[1:v]scale=330:330,fps={FPS}[mc];[2:v]scale=250:250,fps={FPS}[mt];[3:v]scale=648:1152,crop={W}:{H}:x='54+36*sin(t*0.7)':y=96[fg];"
+                  f"[bg][mt]overlay=x=W-w-18:y=H-h-205[b1];"
+                  f"[b1][mc]overlay=x=28:y=H-h-185[b2];"
+                  f"[b2][fg]overlay=0:0[v]")
+            cmd = ["ffmpeg","-y","-loop","1","-i",str(bg),
+                   "-framerate",str(mascot_anim.ANIM_FPS),"-i",str(main_dir/"f%04d.png"),
+                   "-framerate",str(mascot_anim.ANIM_FPS),"-i",str(mate_dir/"f%04d.png"),
+                   "-loop","1","-i",str(fg),
+                   "-i",str(audio),"-filter_complex",vf,"-map","[v]","-map","4:a",
                    "-t",f"{dur:.2f}","-r",str(FPS),"-c:v","libx264","-preset","veryfast",
                    "-crf","26","-pix_fmt","yuv420p","-c:a","aac","-ar","48000","-ac","2",
-                   "-af","apad","-shortest",str(piece)]
+                   "-af","apad",str(piece)]
             r = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
             if r.returncode != 0 or not piece.exists():
                 raise RuntimeError("render fail: " + r.stderr[-400:])
             pieces.append(piece)
+            shutil.rmtree(main_dir, ignore_errors=True); shutil.rmtree(mate_dir, ignore_errors=True)
         job.update(percent=90, step="စာတန်းထည့်ပြီး တွဲနေဆဲ…")
-        lst = d/"list.txt"; lst.write_text("".join(f"file '{p.name}'\n" for p in pieces))
+        lst = d/"list.txt"; lst.write_text("".join("file '%s'\n" % p.name for p in pieces))
         joined = d/"joined.mp4"
         r = subprocess.run(["ffmpeg","-y","-f","concat","-safe","0","-i",str(lst),
                             "-c","copy",str(joined)], capture_output=True, text=True)
         if r.returncode != 0: raise RuntimeError(r.stderr[-400:])
-        # captions + title ASS
         lines = ["[Script Info]","ScriptType: v4.00+",f"PlayResX: {W}",f"PlayResY: {H}","",
                  "[V4+ Styles]",
                  "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
@@ -271,21 +327,43 @@ def render_job(jid, payload):
         if title:
             lines.append(f"Dialogue: 1,{ts(0)},{ts(min(4,tcur))},Title,,0,0,0,,{ass_escape(title)}")
         for a,b,txt in captions:
-            lines.append(f"Dialogue: 0,{ts(a)},{ts(b)},Cap,,0,0,0,,{ass_escape(txt)}")
-        ass = d/"caps.ass"; ass.write_text("\n".join(lines), encoding="utf-8")
+            words=[w for w in txt.replace("။"," ").split() if w]
+            if len(words)<3: words=[txt[i:i+12] for i in range(0,len(txt),12)]
+            groups=[]; cur=""
+            for w in words:
+                cur=(cur+" "+w).strip()
+                if len(cur)>=16: groups.append(cur); cur=""
+            if cur: groups.append(cur)
+            total=sum(len(g) for g in groups) or 1; cur_t=a
+            for g in groups:
+                seg=(b-a)*len(g)/total
+                lines.append(f"Dialogue: 0,{ts(cur_t)},{ts(min(b,cur_t+seg))},Cap,,0,0,0,,{ass_escape(g)}")
+                cur_t+=seg
+        ass = d/"caps.ass"; ass.write_text(chr(10).join(lines), encoding="utf-8")
         out = d/"mascot-story.mp4"
         fonts = ROOT/"fonts"
-        r = subprocess.run(["ffmpeg","-y","-i",str(joined),"-vf",
-                            f"ass={ass}:fontsdir={fonts}","-c:v","libx264","-preset","veryfast",
-                            "-crf","24","-pix_fmt","yuv420p","-c:a","copy",str(out)],
+        def fesc(x): return str(x).replace(chr(92),"/").replace(":","\\:")
+        r = subprocess.run(["ffmpeg","-y","-i",str(joined),
+                            "-f","lavfi","-i",f"sine=frequency=261.6:duration={tcur:.1f}",
+                            "-f","lavfi","-i",f"sine=frequency=329.6:duration={tcur:.1f}",
+                            "-f","lavfi","-i",f"sine=frequency=392:duration={tcur:.1f}","-filter_complex",
+                            f"[0:v]ass='{fesc(ass)}':fontsdir='{fesc(fonts)}'[v];[1:a][2:a][3:a]amix=inputs=3,volume=0.045,tremolo=f=0.5:d=0.6[pad];[0:a][pad]amix=inputs=2:duration=first:dropout_transition=0[a]",
+                            "-map","[v]","-map","[a]","-c:v","libx264","-preset","veryfast",
+                            "-crf","24","-pix_fmt","yuv420p","-c:a","aac","-ar","48000",str(out)],
                            capture_output=True, text=True, timeout=300)
         if r.returncode != 0 or not out.exists() or out.stat().st_size < 10000:
             raise RuntimeError("caption fail: " + r.stderr[-400:])
         job.update(status="done", percent=100, step="ပြီးပြီ ✅",
                    duration=round(probe_dur(out),1), bg_sources=sources,
                    download=f"/api/jobs/{jid}/download")
+        # cleanup intermediates, keep only final mp4
+        for f in d.iterdir():
+            if f.name != "mascot-story.mp4":
+                shutil.rmtree(f, ignore_errors=True) if f.is_dir() else f.unlink(missing_ok=True)
     except Exception as e:
         job.update(status="error", step="မအောင်မြင်ပါ", error=str(e)[:500])
+    finally:
+        _render_queue.release()
 
 @app.get("/api/health")
 def health(): return {"ok": True, "version": VERSION, "tool": "mascot-story"}
@@ -301,8 +379,20 @@ async def story(req: Request):
 @app.post("/api/render")
 async def render(req: Request):
     b = await req.json()
-    scenes = [s for s in b.get("scenes",[]) if str(s.get("narration","")).strip()]
+    raw = b.get("scenes", [])
+    if not isinstance(raw, list): raise HTTPException(400, "အခန်း ပုံစံ မမှန်ပါ")
+    scenes = []
+    for s in raw[:12]:
+        if not isinstance(s, dict): continue
+        narr = str(s.get("narration","")).strip()[:300]
+        if not narr: continue
+        scenes.append({"narration": narr, "bg": str(s.get("bg","cute cartoon scene"))[:300],
+                       "pose": s.get("pose") if s.get("pose") in ("surprised","happy","walking","pointing","sleepy","angry","sad","thinking") else "happy",
+                       "pose2": s.get("pose2") if s.get("pose2") in ("surprised","happy","walking","pointing","sleepy","angry","sad","thinking") else "happy"})
     if not scenes: raise HTTPException(400, "အခန်း မရှိပါ")
+    if b.get("voice") not in VOICES: b["voice"] = "thiha"
+    if b.get("bg_mode") not in ("fast","ai"): b["bg_mode"] = "fast"
+    b["title"] = str(b.get("title",""))[:80]
     jid = uuid.uuid4().hex[:12]
     with lock: jobs[jid] = {"status":"queued","percent":0,"step":"စတင်နေဆဲ…"}
     threading.Thread(target=render_job, args=(jid, {**b,"scenes":scenes}), daemon=True).start()
@@ -310,11 +400,12 @@ async def render(req: Request):
 
 @app.get("/api/jobs/{jid}")
 def job_status(jid: str):
-    if jid not in jobs: raise HTTPException(404, "job မတွေ့ပါ")
+    if not re.fullmatch(r"[0-9a-f]{12}", jid) or jid not in jobs: raise HTTPException(404, "job မတွေ့ပါ")
     return jobs[jid]
 
 @app.get("/api/jobs/{jid}/download")
 def download(jid: str):
+    if not re.fullmatch(r"[0-9a-f]{12}", jid): raise HTTPException(404, "video မရှိသေးပါ")
     p = JOBS/jid/"mascot-story.mp4"
     if not p.exists(): raise HTTPException(404, "video မရှိသေးပါ")
     return FileResponse(p, media_type="video/mp4", filename="mascot-story.mp4")
